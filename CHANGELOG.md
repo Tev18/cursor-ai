@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [1.1.0] - 2026-12-02
+### Added
+- **Saved Presets.** A new card in the settings window. Type a name, then **Save current prompt** to keep the prompt, or **Save current settings** to keep the model, prompt, popup opacity and size, Always on Top, Full Screen Mode and text colour together. Pick a saved prompt and press **Use prompt**, or pick saved settings and press **Load settings**; **Delete** removes one. Up to 50 of each. Presets live in `presets.json` next to your settings. Your API key and keyboard shortcuts are never part of a preset.
+
 ## [1.0.10] - 2026-11-18
 ### Changed
 - **Much faster answers.** Screenshots are now sent as high-quality JPEG instead of PNG. A full-screen capture used to be a multi-megabyte PNG that took seconds to compress and upload; it is now a few hundred KB. Text stays sharp (same 2576 px limit, JPEG quality 90).

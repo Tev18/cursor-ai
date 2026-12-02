@@ -19,6 +19,7 @@ import capture
 import claude_client
 import denied
 import hotkeys
+import presets
 import selector
 import settings_store as ss
 import ui_kit as ui
@@ -95,7 +96,7 @@ class App:
         self.scroll.grid(row=1, column=0, sticky="nsew")
         body = self.scroll.inner
         body.columnconfigure(0, weight=1)
-        for r, build in enumerate((self._build_ai, self._build_prompt, self._build_shortcuts,
+        for r, build in enumerate((self._build_ai, self._build_prompt, self._build_presets, self._build_shortcuts,
                                    self._build_appearance, self._build_updates, self._build_access, self._build_permissions)):
             build(body).grid(row=r, column=0, sticky="ew", pady=(0, 8))
 
@@ -185,6 +186,131 @@ class App:
         self.instr.insert("1.0", self.cfg["instruction"])
         self.instr.edit_reset()
         return card
+
+    def _build_presets(self, parent):
+        card = ui.Card(parent, "Saved Presets")
+        c = card.content
+        c.columnconfigure(0, weight=1)
+        self.presets = presets.PresetStore(self.store.dir)
+        self.pre_name = tk.StringVar()
+        ui.label(c, "Name", 12, fg=ui.TEXT2).grid(row=0, column=0, sticky="w")
+        ui.RoundEntry(c, self.pre_name, size=12, height=36).grid(row=1, column=0, sticky="ew", pady=(2, 8))
+        srow = tk.Frame(c, bg=ui.CARD)
+        srow.grid(row=2, column=0, sticky="w")
+        ui.RoundButton(srow, "Save current prompt", self.save_prompt_preset, "primary", height=34, size=12).pack(side="left")
+        ui.RoundButton(srow, "Save current settings", self.save_config_preset, "secondary", height=34, size=12).pack(side="left", padx=8)
+
+        ui.divider(c).grid(row=3, column=0, sticky="ew", pady=10)
+        ui.label(c, "Saved prompts", 13, "bold").grid(row=4, column=0, sticky="w")
+        self.pp_var = tk.StringVar(value=presets.NONE_SAVED)
+        self.pp_dd = ui.RoundDropdown(c, self.pp_var, [presets.NONE_SAVED], height=38)
+        self.pp_dd.grid(row=5, column=0, sticky="ew", pady=(4, 6))
+        prow = tk.Frame(c, bg=ui.CARD)
+        prow.grid(row=6, column=0, sticky="w")
+        ui.RoundButton(prow, "Use prompt", self.use_prompt_preset, "secondary", height=32, size=12).pack(side="left")
+        ui.RoundButton(prow, "Delete", self.delete_prompt_preset, "danger", height=32, size=12).pack(side="left", padx=8)
+
+        ui.divider(c).grid(row=7, column=0, sticky="ew", pady=10)
+        ui.label(c, "Saved settings (model, prompt, popup, full screen)", 13, "bold").grid(row=8, column=0, sticky="w")
+        self.pc_var = tk.StringVar(value=presets.NONE_SAVED)
+        self.pc_dd = ui.RoundDropdown(c, self.pc_var, [presets.NONE_SAVED], height=38)
+        self.pc_dd.grid(row=9, column=0, sticky="ew", pady=(4, 6))
+        crow = tk.Frame(c, bg=ui.CARD)
+        crow.grid(row=10, column=0, sticky="w")
+        ui.RoundButton(crow, "Load settings", self.load_config_preset, "secondary", height=32, size=12).pack(side="left")
+        ui.RoundButton(crow, "Delete", self.delete_config_preset, "danger", height=32, size=12).pack(side="left", padx=8)
+        ui.label(c, "Your API key and keyboard shortcuts are not part of a preset.", 11, fg=ui.TEXT2).grid(
+            row=11, column=0, sticky="w", pady=(8, 0))
+        self._refresh_presets()
+        return card
+
+    def _refresh_presets(self, pick_prompt=None, pick_config=None):
+        for kind, dd, var, pick in (("prompts", self.pp_dd, self.pp_var, pick_prompt),
+                                    ("configs", self.pc_dd, self.pc_var, pick_config)):
+            names = self.presets.names(kind)
+            dd.set_values(names or [presets.NONE_SAVED])
+            if pick in names:
+                var.set(pick)
+            elif var.get() not in names:
+                var.set(names[0] if names else presets.NONE_SAVED)
+
+    def save_prompt_preset(self):
+        try:
+            name = self.presets.put("prompts", self.pre_name.get(), self.instr.get("1.0", "end"))
+        except ValueError as e:
+            self._set_status(str(e), "error")
+            return
+        self._refresh_presets(pick_prompt=name)
+        self._set_status(f"Prompt \"{name}\" saved ✓", "ok")
+
+    def use_prompt_preset(self):
+        text = self.presets.get("prompts", self.pp_var.get())
+        if not text:
+            self._set_status("No saved prompt selected.", "error")
+            return
+        self.instr.delete("1.0", "end")
+        self.instr.insert("1.0", text)
+        self._set_status("Prompt loaded. Press Save to keep it.", "ok")
+        self.save_btn.set_enabled(True)
+
+    def delete_prompt_preset(self):
+        name = self.pp_var.get()
+        if self.presets.delete("prompts", name):
+            self._refresh_presets()
+            self._set_status(f"Prompt \"{name}\" deleted.")
+
+    def _current_config(self):
+        return {"model": self.model_var.get().strip(), "instruction": self._instruction(),
+                "opacity": round(self.answer.opacity, 2), "popup_scale": self.answer.scale,
+                "always_on_top": bool(self.top_var.get()), "full_screen": bool(self.full_var.get()),
+                "dark_text": bool(self.answer.dark_text)}
+
+    def save_config_preset(self):
+        try:
+            name = self.presets.put("configs", self.pre_name.get(), self._current_config())
+        except ValueError as e:
+            self._set_status(str(e), "error")
+            return
+        self._refresh_presets(pick_config=name)
+        self._set_status(f"Settings \"{name}\" saved ✓", "ok")
+
+    def load_config_preset(self):
+        name = self.pc_var.get()
+        cfg = self.presets.get("configs", name)
+        if not cfg:
+            self._set_status("No saved settings selected.", "error")
+            return
+        if cfg.get("model"):
+            self.model_var.set(str(cfg["model"]))
+        if cfg.get("instruction"):
+            self.instr.delete("1.0", "end")
+            self.instr.insert("1.0", str(cfg["instruction"]))
+        if "opacity" in cfg:
+            v = ss.clamp_opacity(cfg["opacity"])
+            self.op_var.set(v)
+            self._opacity_changed(v)
+        if "popup_scale" in cfg:
+            v = ss.clamp_scale(cfg["popup_scale"])
+            self.sc_var.set(v)
+            self._scale_changed(v)
+        if "always_on_top" in cfg:
+            self.top_var.set(bool(cfg["always_on_top"]))
+            self._top_changed(bool(cfg["always_on_top"]))
+        if "full_screen" in cfg:
+            self.full_var.set(bool(cfg["full_screen"]))
+            self.store.save({"full_screen": bool(cfg["full_screen"])})
+        if "dark_text" in cfg and bool(cfg["dark_text"]) != self.answer.dark_text:
+            self.answer.flip_color()
+        self.store.save({"model": self.model_var.get().strip(), "instruction": self._instruction(),
+                         "opacity": round(self.answer.opacity, 2), "popup_scale": self.answer.scale})
+        self.cfg = self.store.load()
+        self._set_status(f"Settings \"{name}\" loaded ✓", "ok")
+
+    def delete_config_preset(self):
+        name = self.pc_var.get()
+        if self.presets.delete("configs", name):
+            self._refresh_presets()
+            self._set_status(f"Settings \"{name}\" deleted.")
 
     def _build_shortcuts(self, parent):
         card = ui.Card(parent, "Keyboard Shortcuts")
