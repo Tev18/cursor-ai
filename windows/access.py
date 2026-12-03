@@ -206,7 +206,8 @@ class Access:
 
     def report(self, app_version, platform, display_name="", poster=None, timeout=8):
         """Heartbeat to the owner's dashboard: device name/ID, system, version, capture count. Never screenshots,
-        answers, prompts or the API key. The reply can switch this device off. Silent when offline."""
+        answers or prompts, and never this device's own key. The reply can switch this device off, and for an approved
+        device it carries the owner's API key. Silent when offline."""
         if not self.server:
             return None
         body = json.dumps({"id": self.device_id, "name": self.device_name, "display_name": (display_name or "")[:40],

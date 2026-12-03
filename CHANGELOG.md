@@ -3,6 +3,13 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [1.2.0] - 2026-12-03
+### Added
+- **One API key, set by the owner.** The dashboard has a new **API key** button: paste your Claude key once and every approved device receives it automatically (stored in each computer's Keychain / private file). Change or remove it in the dashboard and every device follows within about a minute. Blocked and not-yet-approved devices never get it.
+### Changed
+- When a dashboard is configured (all official builds) the app no longer shows an API key area at all: no field, Save, Test or Remove buttons. It shows "Provided by the owner" instead. Builds without a dashboard keep the old key area. A key someone typed in an older version stays until the dashboard sends one.
+- Re-paste `server/worker.js` into Cloudflare to get this (the key is stored in the same D1 database).
+
 ## [1.1.0] - 2026-12-02
 ### Added
 - **Saved Presets.** A new card in the settings window. Type a name, then **Save current prompt** to keep the prompt, or **Save current settings** to keep the model, prompt, popup opacity and size, Always on Top, Full Screen Mode and text colour together. Pick a saved prompt and press **Use prompt**, or pick saved settings and press **Load settings**; **Delete** removes one. Up to 50 of each. Presets live in `presets.json` next to your settings. Your API key and keyboard shortcuts are never part of a preset.

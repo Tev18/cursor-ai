@@ -18,6 +18,7 @@ DEFAULTS = {
     "dark_text": False,
     "opacity": 0.85,          # new installs; any valid saved value is kept
     "always_on_top": True,
+    "managed_key": False,    # the saved API key came from the owner's dashboard
     "full_screen": False,     # capture the whole screen at once, no selecting a region
     "display_name": "",       # optional: shown to the person who shares the app, next to your device
     "popup_scale": 1.0,       # popup size + text size, 0.5 .. 1.5
@@ -88,6 +89,7 @@ class SettingsStore:
         data["opacity"] = clamp_opacity(op)
         data["always_on_top"] = bool(data["always_on_top"])
         data["full_screen"] = bool(data["full_screen"])
+        data["managed_key"] = bool(data["managed_key"])
         data["display_name"] = str(data.get("display_name") or "")[:40]
         data["popup_scale"] = clamp_scale(data["popup_scale"])
         return data

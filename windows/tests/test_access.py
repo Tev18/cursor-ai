@@ -198,6 +198,45 @@ class WindowIcon(unittest.TestCase):
         finally: del sys._MEIPASS
 
 
+class ManagedKey(unittest.TestCase):
+    """The owner sets one API key in the dashboard; approved devices receive it and have no key area."""
+    def setUp(self):
+        self._old = access.DEFAULT_SERVER; access.DEFAULT_SERVER = "https://default.example"
+    def tearDown(self):
+        access.DEFAULT_SERVER = self._old
+    def mk_app(self):
+        import tkinter as tk, app
+        root = tk.Tk(); store = ss.SettingsStore(tempfile.mkdtemp(), KR())
+        acc = access.Access(directory=store.dir, fetcher=lambda: {}, dev_id=ME, name="PC"); acc.refresh()
+        a = app.App(root, store, access_obj=acc); a.hk.stop()
+        return root, a, store
+    def test_key_arrives_is_stored_updated_and_removed(self):
+        root, a, store = self.mk_app()
+        self.assertTrue(a.key_managed); self.assertEqual(a.key_field.master.grid_info(), {}); self.assertEqual(a.save_key_btn.master.grid_info(), {})
+        self.assertIn("Waiting", a.key_status.cget("text"))
+        a._apply_remote_key({"allowed": True, "key": "sk-ant-owner1"})
+        self.assertEqual(store.get_key(), "sk-ant-owner1"); self.assertTrue(store.load()["managed_key"])
+        self.assertIn("Provided", a.key_status.cget("text"))
+        a._apply_remote_key({"allowed": True, "key": "sk-ant-owner2"}); self.assertEqual(store.get_key(), "sk-ant-owner2")   # rotated
+        a._apply_remote_key({"allowed": False, "message": "off"}); self.assertEqual(store.get_key(), "sk-ant-owner2")          # blocked reply: untouched
+        a._apply_remote_key({"allowed": True, "key": ""}); self.assertIsNone(store.get_key()); self.assertFalse(store.load()["managed_key"])   # owner removed it
+        root.destroy()
+    def test_a_key_the_person_typed_is_not_removed(self):
+        root, a, store = self.mk_app()
+        store.set_key("sk-ant-mine"); a._apply_remote_key({"allowed": True, "key": ""})
+        self.assertEqual(store.get_key(), "sk-ant-mine"); root.destroy()
+    def test_capture_without_key_says_so_and_does_not_open_settings(self):
+        root, a, store = self.mk_app(); a.access.approved = True; a.access.remote_blocked = False
+        a.show_main = lambda: self.fail("settings must not open"); a.report_now = lambda: None
+        a.start_capture(); self.assertIn("owner has not set", a.status.cget("text")); self.assertFalse(a.busy); root.destroy()
+    def test_no_dashboard_keeps_the_key_area(self):
+        access.DEFAULT_SERVER = ""
+        import tkinter as tk, app
+        root = tk.Tk(); store = ss.SettingsStore(tempfile.mkdtemp(), KR())
+        a = app.App(root, store, access_obj=access.Access(directory=store.dir, fetcher=lambda: {}, dev_id=ME, name="PC")); a.hk.stop()
+        self.assertFalse(a.key_managed); self.assertTrue(a.key_field.master.grid_info()); root.destroy()
+
+
 class OwnerTool(unittest.TestCase):
     def test_cli_round_trip(self):
         import importlib.util

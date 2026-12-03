@@ -60,7 +60,7 @@ const ping = (o, now) => handle(post("/ping", { id: "a1b2c3d4e5f6", name: "Ali-M
   assert.deepEqual(l.devices.filter((d) => d.id.startsWith("b0000000")).map((d) => d.name), ["Yousefs-MacBook-Air.local"]);
   await handle(post("/api/forget", { id: "b00000000003" }, "owner-secret-key-123"), env, T0 + 3);
 }
-let r = await ping({}, T0); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { allowed: true, message: "" });
+let r = await ping({}, T0); assert.equal(r.status, 200); assert.deepEqual(await r.json(), { allowed: true, message: "", key: "" });
 r = await handle(get("/api/devices"), env, T0); assert.equal(r.status, 401);                       // no key
 r = await handle(get("/api/devices", "wrong"), env, T0); assert.equal(r.status, 401);
 r = await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1000); let j = await r.json();
@@ -94,6 +94,26 @@ j = await (await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1
 // forget
 await handle(post("/api/forget", { id: "0123456789ab" }, "owner-secret-key-123"), env, T0);
 j = await (await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1)).json(); assert.equal(j.total, 1);
+// API key: set in the dashboard, shown only as last 4, sent only to approved (unblocked) devices
+{
+  const K = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX1234", A = "owner-secret-key-123";
+  let rr = await (await ping({ id: "c00000000001", name: "Key-Mac" }, T0)).json(); assert.equal(rr.key, "");        // nothing set yet
+  assert.equal((await handle(post("/api/key", { key: K }), env, T0)).status, 401);                                  // admin only
+  assert.equal((await handle(post("/api/key", { key: "not a key" }, A), env, T0)).status, 400);
+  assert.equal((await handle(post("/api/key", { key: "sk-ant-short" }, A), env, T0)).status, 400);
+  assert.equal((await handle(post("/api/key", { key: K }, A), env, T0)).status, 200);
+  const jj = await (await handle(get("/api/devices", A), env, T0)).json();
+  assert.deepEqual(jj.key, { set: true, last4: "1234" }); assert.ok(!JSON.stringify(jj).includes(K));            // never sent back to the page
+  rr = await (await ping({ id: "c00000000001", name: "Key-Mac" }, T0)).json(); assert.equal(rr.key, K);            // approved device gets it
+  await handle(post("/api/block", { id: "c00000000001", blocked: true }, A), env, T0);
+  rr = await (await ping({ id: "c00000000001", name: "Key-Mac" }, T0)).json(); assert.equal(rr.allowed, false); assert.ok(!("key" in rr));   // blocked: no key
+  rr = await (await ping({ id: "a1b2c3d4e5f6", name: "runnervm9" }, T0)).json(); assert.ok(!("key" in rr));        // build machines: no key
+  await handle(post("/api/block", { id: "c00000000001", blocked: false }, A), env, T0);
+  await handle(post("/api/key", { key: "" }, A), env, T0);                                                          // remove
+  assert.deepEqual((await (await handle(get("/api/devices", A), env, T0)).json()).key, { set: false, last4: "" });
+  rr = await (await ping({ id: "c00000000001", name: "Key-Mac" }, T0)).json(); assert.equal(rr.key, "");
+  await handle(post("/api/forget", { id: "c00000000001" }, A), env, T0);
+}
 // weak/missing admin key is refused even if it "matches"
 assert.equal((await handle(get("/api/devices", "short"), { ...env, ADMIN_KEY: "short" }, T0)).status, 401);
 assert.equal((await handle(get("/api/devices", ""), { ...env, ADMIN_KEY: undefined }, T0)).status, 401);

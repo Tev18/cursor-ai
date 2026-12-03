@@ -29,3 +29,12 @@ A tiny Cloudflare Worker + D1 database (both free). It shows everyone who ever u
 
 ## Updating the Worker later
 When `server/worker.js` changes in this repo: Cloudflare -> your Worker -> **Edit code** -> select all, paste the new file, **Deploy**. Your data, the `DB` binding and the `ADMIN_KEY` secret stay as they are.
+
+
+## The API key
+
+Open the dashboard and press **API key** (top bar). Paste your Claude key and **Save key**. Every approved device then gets it
+automatically, and the app has no place to enter one. **Remove key** stops all devices until you set a new one.
+
+- The key is stored in your D1 database and is only sent to approved, unblocked devices. The dashboard never shows it again (only the last 4 characters).
+- Anyone with the app can in principle extract the key from their own computer, so treat it as shared. In the Anthropic Console put a **spend limit** on this key, and rotate it (set a new one here) if you ever need to cut someone off.

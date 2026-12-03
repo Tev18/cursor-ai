@@ -159,6 +159,11 @@ class App:
         self.show_btn = ui.RoundButton(krow, "Show", self._toggle_show, "secondary", height=38, min_width=76, size=12)
         self.show_btn.grid(row=0, column=1, padx=(8, 0))
 
+        self.key_managed = bool(self.access.server)   # the owner's dashboard supplies the key: no key area here
+        if self.key_managed:
+            krow.grid_remove()
+            ui.label(c, "The owner of this app provides the API key for you. Nothing to enter.", 12, fg=ui.TEXT2).grid(
+                row=0, column=0, sticky="w")
         brow = tk.Frame(c, bg=ui.CARD)
         brow.grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.save_key_btn = ui.RoundButton(brow, "Save Key", self.save_key, "primary", height=34, size=12)
@@ -167,6 +172,8 @@ class App:
         self.test_btn.pack(side="left", padx=8)
         self.remove_btn = ui.RoundButton(brow, "Remove Key", self.remove_key, "danger", height=34, size=12)
         self.remove_btn.pack(side="left")
+        if self.key_managed:
+            brow.grid_remove()
 
         ui.divider(c).grid(row=2, column=0, sticky="ew", pady=10)
         mrow = tk.Frame(c, bg=ui.CARD)
@@ -508,6 +515,27 @@ class App:
         if self.access.server:
             self._bg(lambda: self.access.report(version.VERSION, "windows", self.cfg["display_name"]), "access")
 
+    def _apply_remote_key(self, data):
+        """The owner's dashboard hands approved devices the API key: store it (Keychain/private file) and keep it in
+        step. An empty key from the dashboard removes a key that came from it; a key the person typed themselves
+        (older versions) is left alone."""
+        if not (self.access.server and isinstance(data, dict) and data.get("allowed") is not False and "key" in data):
+            return
+        key = str(data.get("key") or "").strip()
+        try:
+            if key:
+                if self.store.get_key() != key:
+                    self.store.set_key(key)
+                if not self.store.load()["managed_key"]:
+                    self.store.save({"managed_key": True})
+            elif self.store.load()["managed_key"]:
+                self.store.delete_key()
+                self.store.save({"managed_key": False})
+        except Exception:
+            return
+        self.cfg = self.store.load()
+        self._load_key_field()
+
     def _update_access_ui(self):
         a = self.access
         if a.state == "pending":
@@ -587,7 +615,12 @@ class App:
 
     def _refresh_key_status(self):
         k = self.store.get_key()
-        if k:
+        if self.key_managed:
+            if k:
+                self._set_key_state("Provided by the owner", "ok")
+            else:
+                self._set_key_state("Waiting for the owner's key", "busy")
+        elif k:
             self._set_key_state(f"Saved {ss.mask(k)}", "ok")
         else:
             self._set_key_state("No key saved yet.", "idle")
@@ -865,6 +898,10 @@ class App:
             return
         k = self.store.get_key()
         if not k:
+            if self.key_managed:
+                self.report_now()   # ask the dashboard again: the key may have been set a moment ago
+                self._set_status("No API key yet: the owner has not set one up. Try again in a minute.", "error")
+                return
             self._set_status("Save your API key first.", "error")
             self.show_main()
             return
@@ -950,6 +987,7 @@ class App:
             self.answer.show(val)
             self._set_status(val, "error")
         elif kind in ("access_ok", "access_err"):
+            self._apply_remote_key(val if kind == "access_ok" else None)
             self._update_access_ui()
             if not self.access.allowed:
                 self._set_status(self.access.message, "error")
