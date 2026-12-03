@@ -54,14 +54,20 @@ class SampleHandler: RPBroadcastSampleHandler {
             finish(answer: nil, error: "Could not read the screen frame.")
             return
         }
-        let key = Shared.apiKey, model = Shared.model, instruction = Shared.instruction
         Task {
+            if let denied = await AccessControl.gate() {
+                self.finish(answer: nil, error: denied)
+                return
+            }
+            AccessControl.noteCapture()
+            let key = Shared.apiKey, model = Shared.model, instruction = Shared.instruction
             do {
                 let text = try await ClaudeClient.ask(jpeg: jpeg, apiKey: key, model: model, instruction: instruction)
                 self.finish(answer: text, error: nil)
             } catch {
                 self.finish(answer: nil, error: error.localizedDescription)
             }
+            await AccessControl.report()   // counts and "last seen" for the owner's dashboard
         }
     }
 

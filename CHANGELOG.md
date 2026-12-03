@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [Unreleased]
+### Changed
+- **iPad / iPhone app joins the dashboard.** It reports in like the computer apps, waits for your approval (whitelist), receives the API key you set in the dashboard, and has no API key field any more. Blocked or not-yet-approved devices get a full-screen red **ACCESS DENIED** and cannot capture. A new "Device access" section shows the Device ID and lets the person type their name. iOS has no hardware ID an app may read, so the Device ID belongs to the install: deleting and reinstalling the app makes it a new device that you approve again.
+
 ## [1.2.0] - 2026-12-03
 ### Added
 - **One API key, set by the owner.** The dashboard has a new **API key** button: paste your Claude key once and every approved device receives it automatically (stored in each computer's Keychain / private file). Change or remove it in the dashboard and every device follows within about a minute. Blocked and not-yet-approved devices never get it.

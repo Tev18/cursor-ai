@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UserNotifications
 
 /// Settings and answer state shared by the app and the broadcast extension (App Group), plus helpers.
@@ -66,6 +67,99 @@ enum Shared {
     }
 }
 
+/// The owner's dashboard: this device reports in, waits to be approved (whitelist), and receives the owner's Claude API key.
+/// Nothing but the fields below is sent: no screenshots, answers or prompts.
+enum AccessControl {
+    static let server = "https://cursor-ai-devices.yoyo-34b.workers.dev"
+    static let appVersion = "1.2.0"
+    static let staleSeconds: Double = 60
+
+    private static var d: UserDefaults { Shared.defaults }
+
+    /// 12 hex characters, stable for this install (iOS has no hardware ID an app may read).
+    static var deviceID: String {
+        if let v = d.string(forKey: "deviceID"), v.count == 12 { return v }
+        let digest = SHA256.hash(data: Data(("cursorai:" + UUID().uuidString).utf8))
+        let id = String(digest.map { String(format: "%02x", $0) }.joined().prefix(12))
+        d.set(id, forKey: "deviceID")
+        return id
+    }
+    static var deviceName: String {
+        get { d.string(forKey: "deviceName") ?? "iPad" }
+        set { d.set(newValue, forKey: "deviceName") }
+    }
+    static var platform: String {
+        get { d.string(forKey: "platformName") ?? "ios" }
+        set { d.set(newValue, forKey: "platformName") }
+    }
+    static var displayName: String {
+        get { d.string(forKey: "displayName") ?? "" }
+        set { d.set(String(newValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)), forKey: "displayName") }
+    }
+    static var message: String { d.string(forKey: "accessMessage") ?? "" }
+
+    /// "allowed" | "pending" (waiting for the owner) | "blocked" | "unknown" (nothing heard yet)
+    static var status: String {
+        if d.bool(forKey: "blocked") { return d.bool(forKey: "pending") ? "pending" : "blocked" }
+        return d.bool(forKey: "approved") ? "allowed" : "unknown"
+    }
+    static var allowed: Bool { status == "allowed" }
+
+    static func noteCapture() {
+        d.set(d.integer(forKey: "captures") + 1, forKey: "captures")
+        d.set(Date().timeIntervalSince1970, forKey: "lastCapture")
+    }
+
+    /// Heartbeat. Silent when offline. For an approved device the reply carries the owner's API key.
+    static func report() async {
+        guard let url = URL(string: server + "/ping") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue("CursorAI-device", forHTTPHeaderField: "User-Agent")
+        let body: [String: Any] = [
+            "id": deviceID, "name": deviceName, "display_name": displayName, "platform": platform,
+            "version": appVersion, "captures": d.integer(forKey: "captures"), "last_capture": d.double(forKey: "lastCapture"),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        req.httpBody = data
+        guard let (out, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
+              let ok = json["allowed"] as? Bool else { return }
+        d.set(!ok, forKey: "blocked")
+        if ok { d.set(true, forKey: "approved") }
+        d.set(!ok && (json["pending"] as? Bool ?? false), forKey: "pending")
+        d.set((json["message"] as? String) ?? "", forKey: "accessMessage")
+        d.set(Date().timeIntervalSince1970, forKey: "accessCheckedAt")
+        if ok, let key = json["key"] as? String { applyKey(key) }
+    }
+
+    /// Keeps the saved key in step with the dashboard. An empty key removes a key that came from it.
+    static func applyKey(_ raw: String) {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            if Shared.apiKey != key { Shared.apiKey = key }
+            d.set(true, forKey: "managedKey")
+        } else if d.bool(forKey: "managedKey") {
+            Shared.apiKey = ""
+            d.set(false, forKey: "managedKey")
+        }
+    }
+
+    /// nil = go ahead. Otherwise the text to show: ACCESS DENIED ...
+    static func gate() async -> String? {
+        if Date().timeIntervalSince1970 - d.double(forKey: "accessCheckedAt") > staleSeconds { await report() }
+        switch status {
+        case "allowed": return nil
+        case "pending": return "ACCESS DENIED. Waiting for the owner to approve this device. Send them your name and Device ID: \(deviceID)"
+        case "blocked": return "ACCESS DENIED" + (message.isEmpty ? "" : ". " + message)
+        default: return "ACCESS DENIED. Could not reach the owner's server yet. Connect to the internet and try again."
+        }
+    }
+}
+
 enum DarwinNotify {
     static func post(_ name: String) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
@@ -104,7 +198,7 @@ enum ClaudeError: LocalizedError {
 
 enum ClaudeClient {
     static func ask(jpeg: Data, apiKey: String, model: String, instruction: String, maxTokens: Int = 4096) async throws -> String {
-        guard !apiKey.isEmpty else { throw ClaudeError.message("Add your Claude API key in the Cursor AI app first.") }
+        guard !apiKey.isEmpty else { throw ClaudeError.message("No API key yet: the owner has not set one up. Try again in a minute.") }
         var req = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         req.httpMethod = "POST"
         req.timeoutInterval = 90

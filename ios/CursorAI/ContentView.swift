@@ -14,8 +14,10 @@ struct BroadcastPicker: UIViewRepresentable {
 }
 
 struct ContentView: View {
-    @State private var apiKey = Shared.apiKey
-    @State private var showKey = false
+    @State private var keyReady = !Shared.apiKey.isEmpty
+    @State private var accessStatus = AccessControl.status
+    @State private var accessMessage = AccessControl.message
+    @State private var displayName = AccessControl.displayName
     @State private var model = Shared.model
     @State private var instruction = Shared.instruction
     @State private var scale = Shared.popupScale
@@ -68,13 +70,12 @@ struct ContentView: View {
                     Text("While it runs, the newest screen frame is kept in memory only. There is no flash and no sound. Add the “Ask about screen” Shortcut to Control Center, the Home Screen, or the Action Button to trigger it from any app. Open this app in Slide Over or Stage Manager to see answers floating over other apps.")
                 }
 
-                Section("Claude") {
+                Section {
                     HStack {
-                        Group {
-                            if showKey { TextField("API key", text: $apiKey) } else { SecureField("API key", text: $apiKey) }
-                        }
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button(showKey ? "Hide" : "Show") { showKey.toggle() }.buttonStyle(.borderless)
+                        Text("API key")
+                        Spacer()
+                        Text(keyReady ? "Provided by the owner" : "Waiting for the owner's key")
+                            .foregroundStyle(keyReady ? Color.green : Color.secondary)
                     }
                     Picker("Model", selection: $model) {
                         ForEach(Shared.models, id: \.self) { Text($0).tag($0) }
@@ -84,6 +85,30 @@ struct ContentView: View {
                         TextEditor(text: $instruction).frame(minHeight: 90)
                     }
                     Button("Reset prompt") { instruction = Shared.defaultInstruction }
+                } header: { Text("Claude") } footer: {
+                    Text("The owner of this app provides the API key. There is nothing to enter.")
+                }
+
+                Section {
+                    HStack {
+                        Text("Status")
+                        Spacer()
+                        Text(accessLabel).foregroundStyle(accessStatus == "allowed" ? Color.green : Color.secondary)
+                    }
+                    HStack {
+                        Text("Device ID")
+                        Spacer()
+                        Text(AccessControl.deviceID).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
+                        Button("Copy") { UIPasteboard.general.string = AccessControl.deviceID }.buttonStyle(.borderless)
+                    }
+                    HStack {
+                        Text("Your name")
+                        TextField("Shown to the owner", text: $displayName)
+                            .multilineTextAlignment(.trailing)
+                            .submitLabel(.done)
+                    }
+                } header: { Text("Device access") } footer: {
+                    Text("To manage access, this app reports your name, device name, Device ID, system, app version, how many captures you took and when you were last active. Screenshots, answers and prompts are never sent.")
                 }
 
                 Section("Appearance") {
@@ -98,15 +123,61 @@ struct ContentView: View {
             .navigationTitle("Cursor AI")
             .tint(gold)
         }
-        .onChange(of: apiKey) { _, v in Shared.apiKey = v }
+        .overlay { if accessStatus == "blocked" || accessStatus == "pending" { deniedScreen } }
+        .onChange(of: displayName) { _, v in AccessControl.displayName = v }
         .onChange(of: model) { _, v in Shared.model = v }
         .onChange(of: instruction) { _, v in Shared.instruction = v }
         .onChange(of: scale) { _, v in Shared.popupScale = (v * 20).rounded() / 20 }
         .onAppear {
+            AccessControl.deviceName = UIDevice.current.name
+            AccessControl.platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+            checkAccess()
             refresh()
             observer = DarwinObserver(name: Shared.answerName) { DispatchQueue.main.async { refresh() } }
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in refresh() }
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in checkAccess() }
+    }
+
+    private var accessLabel: String {
+        switch accessStatus {
+        case "allowed": return "Allowed"
+        case "pending": return "Waiting for approval"
+        case "blocked": return "Turned off"
+        default: return "Checking…"
+        }
+    }
+
+    /// Full-screen notice for a blocked (or not yet approved) device.
+    private var deniedScreen: some View {
+        ZStack {
+            Color.black.opacity(0.92).ignoresSafeArea()
+            VStack(spacing: 20) {
+                Text("ACCESS DENIED")
+                    .font(.system(size: 72, weight: .heavy))
+                    .foregroundStyle(Color.red)
+                    .minimumScaleFactor(0.3)
+                    .lineLimit(1)
+                if accessStatus == "pending" {
+                    Text("Waiting for the owner to approve this device. Send them your name and this Device ID:")
+                        .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.8))
+                    Text(AccessControl.deviceID).font(.system(.title2, design: .monospaced)).foregroundStyle(.white)
+                    Button("Copy Device ID") { UIPasteboard.general.string = AccessControl.deviceID }
+                    TextField("Your name", text: $displayName)
+                        .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                } else if !accessMessage.isEmpty {
+                    Text(accessMessage).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.8))
+                }
+            }
+            .padding(32)
+        }
+    }
+
+    private func checkAccess() {
+        Task {
+            await AccessControl.report()
+            await MainActor.run { refresh() }
+        }
     }
 
     private func refresh() {
@@ -115,5 +186,8 @@ struct ContentView: View {
         answeredAt = Shared.lastAnswerAt
         thinking = Shared.state == "thinking"
         running = Shared.broadcastRunning
+        keyReady = !Shared.apiKey.isEmpty
+        accessStatus = AccessControl.status
+        accessMessage = AccessControl.message
     }
 }
