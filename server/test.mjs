@@ -114,6 +114,35 @@ j = await (await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1
   rr = await (await ping({ id: "c00000000001", name: "Key-Mac" }, T0)).json(); assert.equal(rr.key, "");
   await handle(post("/api/forget", { id: "c00000000001" }, A), env, T0);
 }
+// Denied picture: admin uploads a PNG/GIF, blocked devices are told its version, anyone can fetch it, allowed devices are not told
+{
+  const A = "owner-secret-key-123";
+  const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3], GIF = [...Buffer.from("GIF89a"), 1, 2, 3];
+  assert.equal((await handle(new Request("https://x/deny"), env, T0)).status, 404);                                  // nothing yet
+  assert.equal((await handle(post("/api/deny", { data: b64(PNG) }), env, T0)).status, 401);                          // admin only
+  assert.equal((await handle(post("/api/deny", { data: b64(Buffer.from("<html>")) }, A), env, T0)).status, 400);    // not a picture
+  assert.equal((await handle(post("/api/deny", { data: b64(Buffer.alloc(1_300_000, 0x41)) }, A), env, T0)).status, 400);   // too big
+  await ping({ id: "d00000000001", name: "Deny-Mac" }, T0);
+  await handle(post("/api/block", { id: "d00000000001", blocked: true }, A), env, T0);
+  let rr = await (await ping({ id: "d00000000001", name: "Deny-Mac" }, T0)).json(); assert.equal(rr.allowed, false); assert.ok(!("deny" in rr));   // none set
+  let up = await handle(post("/api/deny", { data: b64(GIF) }, A), env, T0 + 5); assert.equal(up.status, 200);
+  assert.equal((await up.json()).deny.type, "gif");
+  rr = await (await ping({ id: "d00000000001", name: "Deny-Mac" }, T0)).json();
+  assert.deepEqual(rr.deny, { v: String(T0 + 5), type: "gif" });                                                       // pending device is told
+  const pic = await handle(new Request("https://x/deny?v=" + rr.deny.v), env, T0);
+  assert.equal(pic.status, 200); assert.equal(pic.headers.get("content-type"), "image/gif");
+  assert.deepEqual([...new Uint8Array(await pic.arrayBuffer())], GIF);
+  await handle(post("/api/block", { id: "d00000000001", blocked: false }, A), env, T0);
+  rr = await (await ping({ id: "d00000000001", name: "Deny-Mac" }, T0)).json(); assert.equal(rr.allowed, true); assert.ok(!("deny" in rr));   // allowed: nothing
+  assert.equal((await (await handle(get("/api/devices", A), env, T0)).json()).deny.type, "gif");
+  await handle(post("/api/deny", { data: b64(PNG) }, A), env, T0 + 9);                                                 // replace
+  assert.equal((await (await handle(get("/api/devices", A), env, T0)).json()).deny.type, "png");
+  await handle(post("/api/deny", { data: "" }, A), env, T0);                                                           // back to red text
+  assert.equal((await handle(new Request("https://x/deny"), env, T0)).status, 404);
+  assert.equal((await (await handle(get("/api/devices", A), env, T0)).json()).deny, null);
+  await handle(post("/api/forget", { id: "d00000000001" }, A), env, T0);
+}
 // weak/missing admin key is refused even if it "matches"
 assert.equal((await handle(get("/api/devices", "short"), { ...env, ADMIN_KEY: "short" }, T0)).status, 401);
 assert.equal((await handle(get("/api/devices", ""), { ...env, ADMIN_KEY: undefined }, T0)).status, 401);

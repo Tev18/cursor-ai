@@ -52,6 +52,21 @@ const BUILD_MACHINE = /^(runnervm|runner-|ip-\d+-\d+-\d+-\d+)/i;
 const BUILD_MACHINE_SQL = "DELETE FROM devices WHERE lower(name) LIKE 'runnervm%' OR lower(name) LIKE 'runner-%' OR name GLOB 'ip-[0-9]*-[0-9]*-[0-9]*-[0-9]*'";
 
 let ready = false;
+// The picture or GIF shown instead of "ACCESS DENIED" on blocked devices. Stored as base64 text in settings (a D1 row holds 2 MB).
+const DENY_MAX = 1_200_000;   // bytes of the file itself
+function sniff(b) {           // -> [mime, extension] from the first bytes, or null
+  const h = (...a) => a.every((v, i) => b[i] === v);
+  if (h(0x89, 0x50, 0x4e, 0x47)) return ["image/png", "png"];
+  if (h(0xff, 0xd8, 0xff)) return ["image/jpeg", "jpg"];
+  if (h(0x47, 0x49, 0x46, 0x38)) return ["image/gif", "gif"];
+  if (h(0x52, 0x49, 0x46, 0x46) && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return ["image/webp", "webp"];
+  return null;
+}
+async function denyInfo(env) {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_meta'").first();
+  try { const m = JSON.parse((r && r.value) || ""); return m && m.v ? m : null; } catch { return null; }
+}
+
 const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
 async function getKey(env) {
   const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'api_key'").first();
@@ -84,10 +99,19 @@ async function handle(request, env, now = Date.now()) {
 
   if (request.method === "GET" && (path === "/admin" || path === "/")) {
     return new Response(ADMIN_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'" } });
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'" } });
   }
   await ensureSchema(env);
 
+  if (request.method === "GET" && path === "/deny") {   // public: the denied picture (the version in the URL makes it cacheable forever)
+    await ensureSchema(env);
+    const dm = await denyInfo(env);
+    const row = dm && await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_img'").first();
+    if (!row) return new Response("none", { status: 404, headers: { "cache-control": "no-store" } });
+    const bin = Uint8Array.from(atob(row.value), (c) => c.charCodeAt(0));
+    return new Response(bin, { headers: { "content-type": dm.mime, "cache-control": "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
+  }
   if (request.method === "POST" && path === "/ping") {
     let b;
     try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
@@ -108,6 +132,7 @@ async function handle(request, env, now = Date.now()) {
     const reply = { allowed: !(row && row.blocked), message: (row && row.block_message) || "" };
     if (row && row.pending) reply.pending = true;     // waiting for the owner's approval (whitelist mode)
     if (reply.allowed) reply.key = await getKey(env);   // only approved, unblocked devices ever receive the key
+    else { const dm = await denyInfo(env); if (dm) reply.deny = { v: dm.v, type: dm.type }; }   // picture to show instead of the red text
     return json(reply);
   }
 
@@ -119,7 +144,25 @@ async function handle(request, env, now = Date.now()) {
       const devices = results.map((d) => ({ ...d, blocked: !!d.blocked, pending: !!d.pending,
         online: now - d.last_seen < ONLINE_MS, using: d.last_capture > 0 && now - d.last_capture < USING_MS }));
       return json({ now, devices, online: devices.filter((d) => d.online).length, total: devices.length,
-        waiting: devices.filter((d) => d.pending).length, whitelist: await whitelistOn(env), key: await keyInfo(env) });
+        waiting: devices.filter((d) => d.pending).length, whitelist: await whitelistOn(env), key: await keyInfo(env), deny: await denyInfo(env) });
+    }
+    if (request.method === "POST" && path === "/api/deny") {
+      let b;
+      try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+      const data = String(b && b.data || "");
+      if (!data) {
+        await env.DB.prepare("DELETE FROM settings WHERE key IN ('deny_img', 'deny_meta')").run();
+        return json({ ok: true, deny: null });
+      }
+      let bytes;
+      try { bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)); } catch { return json({ error: "That file could not be read." }, 400); }
+      if (bytes.length > DENY_MAX) return json({ error: "Too big. The limit is 1.2 MB: shrink the picture or GIF first." }, 400);
+      const kind = sniff(bytes);
+      if (!kind) return json({ error: "Use a PNG, JPG, GIF or WebP picture." }, 400);
+      const meta = { v: String(now), type: kind[1], mime: kind[0], bytes: bytes.length };
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('deny_img', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1").bind(data).run();
+      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('deny_meta', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1").bind(JSON.stringify(meta)).run();
+      return json({ ok: true, deny: meta });
     }
     if (request.method === "POST" && path === "/api/key") {
       let b;
@@ -174,17 +217,20 @@ tr:last-child td{border-bottom:0}.dot{display:inline-block;width:10px;height:10p
 <div id="login"><h1>Cursor AI devices</h1><p class="sub">Owner only. Enter your admin key.</p>
 <input id="key" type="password" autocomplete="off" placeholder="Admin key"> <p><button id="go">Open dashboard</button></p><div class="err" id="err"></div></div>
 <div id="app" hidden><h1>Cursor AI devices</h1><div class="sub">Everyone who has ever used the app. Updates every 10 seconds.</div>
-<div class="bar"><span class="pill" id="s_online"></span><span class="pill" id="s_total"></span><span class="pill" id="s_wait" hidden></span><button id="wl"></button><button id="kb"></button><button id="out">Lock</button></div>
+<div class="bar"><span class="pill" id="s_online"></span><span class="pill" id="s_total"></span><span class="pill" id="s_wait" hidden></span><button id="wl"></button><button id="kb"></button><button id="db"></button><button id="out">Lock</button></div>
+<div id="dp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Shown full screen instead of the red ACCESS DENIED text on blocked or not-yet-approved devices. PNG, JPG, GIF or WebP, up to 1.2 MB. A GIF plays.</div>
+<div id="dprev" style="margin-bottom:8px"></div><input id="dfile" type="file" accept="image/png,image/jpeg,image/gif,image/webp"> <button id="ddel" class="bad">Back to red text</button> <span class="err" id="derr"></span></div>
 <div id="kp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Claude API key used by every approved device. People using the app no longer enter their own. It is sent only to approved devices; it is never shown here again after saving.</div>
 <input id="kin" type="password" autocomplete="off" placeholder="sk-ant-..."> <button id="ksave">Save key</button> <button id="kdel" class="bad">Remove key</button> <span class="err" id="kerr"></span></div>
 <div class="wrap"><table><thead><tr><th>Status</th><th>Name</th><th>Device</th><th>System</th><th>Version</th><th>Last seen</th><th>Captures</th><th>First seen</th><th></th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <script>
-var KEY=sessionStorage.getItem("k")||"",WL=true,KS={};
+var KEY=sessionStorage.getItem("k")||"",WL=true,KS={},DS=null;
 function $(i){return document.getElementById(i)}
 function ago(ms,now){if(!ms)return "never";var s=Math.max(0,Math.round((now-ms)/1000));if(s<60)return s+"s ago";if(s<3600)return Math.round(s/60)+" min ago";if(s<86400)return Math.round(s/3600)+" h ago";return Math.round(s/86400)+" d ago"}
 function td(tr,text,cls){var c=document.createElement("td");c.textContent=text;if(cls)c.className=cls;tr.appendChild(c);return c}
 function api(path,body){return fetch(path,{method:body?"POST":"GET",headers:{"authorization":"Bearer "+KEY,"content-type":"application/json"},body:body?JSON.stringify(body):undefined}).then(function(r){if(r.status===401)throw new Error("Wrong admin key");if(!r.ok)return r.json().then(function(j){throw new Error(j.error||"Error "+r.status)},function(){throw new Error("Error "+r.status)});return r.json()})}
 function show(d){$("login").hidden=true;$("app").hidden=false;$("s_online").textContent=d.online+" online now";$("s_total").textContent=d.total+" device"+(d.total===1?"":"s")+" ever";WL=d.whitelist;$("wl").textContent=WL?"New devices: need my approval":"New devices: allowed automatically";$("wl").title="Click to switch";
+DS=d.deny||null;$("db").textContent=DS?"Denied picture: "+DS.type.toUpperCase():"Denied picture: red text";$("dprev").innerHTML=DS?'<img src="/deny?v='+encodeURIComponent(DS.v)+'" style="max-width:240px;max-height:160px;border-radius:8px;background:#000">':"";
 KS=d.key||{};$("kb").textContent=KS.set?"API key: set (…"+KS.last4+")":"API key: not set";$("kb").style.color=KS.set?"":"#ff6b6b";
 $("s_wait").hidden=!d.waiting;$("s_wait").textContent=d.waiting+" waiting for approval";$("s_wait").style.borderColor="#d4af37";
 var body=$("rows");body.textContent="";
@@ -201,6 +247,11 @@ function load(){if(!KEY)return;api("/api/devices").then(show).catch(fail)}
 $("go").onclick=function(){KEY=$("key").value.trim();sessionStorage.setItem("k",KEY);$("err").textContent="";load()};
 $("key").onkeydown=function(e){if(e.key==="Enter")$("go").click()};
 $("wl").onclick=function(){if(WL&&!confirm("Allow every NEW device automatically from now on? (Devices already waiting stay blocked until you approve them.)"))return;api("/api/whitelist",{on:!WL}).then(load).catch(fail)};
+$("db").onclick=function(){$("dp").hidden=!$("dp").hidden;$("derr").textContent=""};
+function saveDeny(v){api("/api/deny",{data:v}).then(function(){$("dfile").value="";load()}).catch(function(e){$("derr").textContent=e.message})}
+$("dfile").onchange=function(){var f=this.files[0];if(!f)return;if(f.size>1200000){$("derr").textContent="Too big. The limit is 1.2 MB.";this.value="";return}
+var r=new FileReader();r.onload=function(){saveDeny(String(r.result).split(",")[1]||"")};r.onerror=function(){$("derr").textContent="Could not read that file."};r.readAsDataURL(f)};
+$("ddel").onclick=function(){saveDeny("")};
 $("kb").onclick=function(){$("kp").hidden=!$("kp").hidden;$("kerr").textContent=""};
 function saveKey(v){api("/api/key",{key:v}).then(function(){$("kin").value="";$("kp").hidden=true;load()}).catch(function(e){$("kerr").textContent=e.message})}
 $("ksave").onclick=function(){var v=$("kin").value.trim();if(!v){$("kerr").textContent="Paste a key first.";return}saveKey(v)};

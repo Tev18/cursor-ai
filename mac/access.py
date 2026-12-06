@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -32,6 +33,7 @@ import version
 # Where to report. access.json may override it; tests set CURSORAI_ACCESS_SERVER="" to run without a server.
 DEFAULT_SERVER = os.environ.get("CURSORAI_ACCESS_SERVER", getattr(version, "ACCESS_SERVER", ""))
 DEFAULT_MESSAGE = "Access to Cursor AI was turned off for this device. Contact the person who gave you the app."
+DENY_MAX = 1_500_000   # bytes: the dashboard accepts up to 1.2 MB
 REFRESH_SECONDS = 15 * 60
 REPORT_SECONDS = 60
 
@@ -115,6 +117,8 @@ class Access:
         self.approved = False                                   # the server has told this device it is allowed (whitelist)
         self.captures, self.last_capture = 0, 0.0
         self.checked_at = 0.0
+        self.deny_path = os.path.join(self.dir, "deny_media.bin")      # the owner's picture/GIF for the denied screen
+        self.deny_meta_path = os.path.join(self.dir, "deny_media.json")
         self.source = "none"          # "online" | "saved" | "none"
         self._load_cache()
 
@@ -204,7 +208,7 @@ class Access:
         self.last_capture = time.time()
         self._save_cache()
 
-    def report(self, app_version, platform, display_name="", poster=None, timeout=8):
+    def report(self, app_version, platform, display_name="", poster=None, timeout=8, getter=None):
         """Heartbeat to the owner's dashboard: device name/ID, system, version, capture count. Never screenshots,
         answers or prompts, and never this device's own key. The reply can switch this device off, and for an approved
         device it carries the owner's API key. Silent when offline."""
@@ -228,8 +232,54 @@ class Access:
                 self.remote_message = str(data.get("message") or "")[:200]
                 self.remote_pending = bool(data.get("pending")) and self.remote_blocked
                 self._save_cache()
+                if self.remote_blocked:
+                    self._sync_deny(data.get("deny"), getter, timeout)
             return data
         except Exception:
+            return None
+
+    def _sync_deny(self, info, getter=None, timeout=8):
+        """Keep a local copy of the owner's denied-screen picture (only blocked devices are told about it)."""
+        try:
+            if not (isinstance(info, dict) and info.get("v")):
+                for p in (self.deny_path, self.deny_meta_path):
+                    if os.path.exists(p):
+                        os.remove(p)
+                return
+            v = str(info["v"])[:40]
+            try:
+                with open(self.deny_meta_path, encoding="utf-8") as f:
+                    have = json.load(f).get("v")
+            except (OSError, ValueError, AttributeError):
+                have = None
+            if have == v and os.path.exists(self.deny_path):
+                return
+            url = self.server + "/deny?v=" + urllib.parse.quote(v)
+            if getter is not None:
+                data = getter(url, timeout)
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "CursorAI-device"})
+                with urllib.request.urlopen(req, timeout=max(timeout, 15), context=updater.ssl_context()) as r:
+                    data = r.read(DENY_MAX + 1)
+            if not data or len(data) > DENY_MAX:
+                return
+            os.makedirs(self.dir, exist_ok=True)
+            with open(self.deny_path + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(self.deny_path + ".tmp", self.deny_path)
+            with open(self.deny_meta_path, "w", encoding="utf-8") as f:
+                json.dump({"v": v}, f)
+        except Exception:
+            pass
+
+    def deny_media(self):
+        """Bytes of the owner's denied-screen picture/GIF, or None (then the screen shows the red text)."""
+        try:
+            if os.path.getsize(self.deny_path) > DENY_MAX:
+                return None
+            with open(self.deny_path, "rb") as f:
+                return f.read()
+        except OSError:
             return None
 
     def stale(self):

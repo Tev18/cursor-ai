@@ -71,7 +71,7 @@ enum Shared {
 /// Nothing but the fields below is sent: no screenshots, answers or prompts.
 enum AccessControl {
     static let server = "https://cursor-ai-devices.yoyo-34b.workers.dev"
-    static let appVersion = "1.2.0"
+    static let appVersion = "1.3.0"
     static let staleSeconds: Double = 60
 
     private static var d: UserDefaults { Shared.defaults }
@@ -134,6 +134,33 @@ enum AccessControl {
         d.set((json["message"] as? String) ?? "", forKey: "accessMessage")
         d.set(Date().timeIntervalSince1970, forKey: "accessCheckedAt")
         if ok, let key = json["key"] as? String { applyKey(key) }
+        if !ok { await syncDeny(json["deny"] as? [String: Any]) }
+    }
+
+    // The owner's picture or GIF for the denied screen (told to blocked devices only), cached in the App Group folder.
+    private static var denyFile: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Shared.group)?.appendingPathComponent("deny_media.bin")
+    }
+    static var denyData: Data? {
+        guard let f = denyFile else { return nil }
+        return try? Data(contentsOf: f)
+    }
+    static func syncDeny(_ info: [String: Any]?) async {
+        guard let file = denyFile else { return }
+        guard let v = info?["v"] as? String, !v.isEmpty else {   // the owner went back to the red text
+            try? FileManager.default.removeItem(at: file)
+            d.removeObject(forKey: "denyVersion")
+            return
+        }
+        if d.string(forKey: "denyVersion") == v, FileManager.default.fileExists(atPath: file.path) { return }
+        guard let enc = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: server + "/deny?v=" + enc) else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty, data.count <= 1_500_000 else { return }
+        try? data.write(to: file, options: .atomic)
+        d.set(v, forKey: "denyVersion")
     }
 
     /// Keeps the saved key in step with the dashboard. An empty key removes a key that came from it.

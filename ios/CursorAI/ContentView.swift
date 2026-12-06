@@ -1,5 +1,6 @@
 import SwiftUI
 import ReplayKit
+import ImageIO
 
 let gold = Color(red: 0.831, green: 0.686, blue: 0.216)
 
@@ -13,11 +14,56 @@ struct BroadcastPicker: UIViewRepresentable {
     func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
 }
 
+/// Shows the owner's picture, or plays their GIF, on the denied screen.
+struct DenyImageView: UIViewRepresentable {
+    let data: Data
+
+    final class Coordinator { var loadedBytes = -1 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIImageView {
+        let v = UIImageView()
+        v.contentMode = .scaleAspectFit
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return v
+    }
+
+    func updateUIView(_ v: UIImageView, context: Context) {
+        if context.coordinator.loadedBytes == data.count { return }   // already showing this file; do not restart the GIF
+        context.coordinator.loadedBytes = data.count
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return }
+        let n = min(CGImageSourceGetCount(src), 150)
+        var images: [UIImage] = []
+        var total = 0.0
+        for i in 0..<n {
+            guard let cg = CGImageSourceCreateImageAtIndex(src, i, nil) else { continue }
+            images.append(UIImage(cgImage: cg))
+            var delay = 0.1
+            if let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any],
+               let gif = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+                delay = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+            }
+            total += max(delay, 0.03)
+        }
+        if images.count > 1 {
+            v.animationImages = images
+            v.animationDuration = total
+            v.animationRepeatCount = 0
+            v.startAnimating()
+        } else {
+            v.animationImages = nil
+            v.image = images.first
+        }
+    }
+}
+
 struct ContentView: View {
     @State private var keyReady = !Shared.apiKey.isEmpty
     @State private var accessStatus = AccessControl.status
     @State private var accessMessage = AccessControl.message
     @State private var displayName = AccessControl.displayName
+    @State private var denyData: Data? = AccessControl.denyData
     @State private var model = Shared.model
     @State private var instruction = Shared.instruction
     @State private var scale = Shared.popupScale
@@ -153,11 +199,15 @@ struct ContentView: View {
         ZStack {
             Color.black.opacity(0.92).ignoresSafeArea()
             VStack(spacing: 20) {
-                Text("ACCESS DENIED")
-                    .font(.system(size: 72, weight: .heavy))
-                    .foregroundStyle(Color.red)
-                    .minimumScaleFactor(0.3)
-                    .lineLimit(1)
+                if let denyData {
+                    DenyImageView(data: denyData).frame(maxWidth: .infinity, maxHeight: 480)   // the owner's picture or GIF
+                } else {
+                    Text("ACCESS DENIED")
+                        .font(.system(size: 72, weight: .heavy))
+                        .foregroundStyle(Color.red)
+                        .minimumScaleFactor(0.3)
+                        .lineLimit(1)
+                }
                 if accessStatus == "pending" {
                     Text("Waiting for the owner to approve this device. Send them your name and this Device ID:")
                         .multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.8))
@@ -189,5 +239,9 @@ struct ContentView: View {
         keyReady = !Shared.apiKey.isEmpty
         accessStatus = AccessControl.status
         accessMessage = AccessControl.message
+        if accessStatus == "blocked" || accessStatus == "pending" {
+            let latest = AccessControl.denyData
+            if latest?.count != denyData?.count { denyData = latest }
+        }
     }
 }

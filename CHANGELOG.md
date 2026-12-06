@@ -3,7 +3,11 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-06
+### Added
+- **Your own picture or GIF on the denied screen.** In the dashboard press **Denied picture**, choose a PNG, JPG, GIF or WebP (up to 1.2 MB) and every blocked or not-yet-approved device shows it full screen instead of the red ACCESS DENIED text. A GIF plays. **Back to red text** removes it. Devices pick it up within about a minute. Works on Mac, Windows and iPad. Re-paste `server/worker.js` into Cloudflare to get it.
+- **iPad / iPhone app joins the dashboard** (also in this release). See below.
+
 ### Changed
 - **iPad / iPhone app joins the dashboard.** It reports in like the computer apps, waits for your approval (whitelist), receives the API key you set in the dashboard, and has no API key field any more. Blocked or not-yet-approved devices get a full-screen red **ACCESS DENIED** and cannot capture. A new "Device access" section shows the Device ID and lets the person type their name. iOS has no hardware ID an app may read, so the Device ID belongs to the install: deleting and reinstalling the app makes it a new device that you approve again.
 

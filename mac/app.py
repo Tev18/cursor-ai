@@ -939,7 +939,7 @@ class App:
         if self.access.stale():
             self.refresh_access()
         if not self.access.allowed:
-            denied.show(self.root, self.access.message)
+            denied.show(self.root, self.access.message, self.access.deny_media())
             self._set_status(self.access.message, "error")
             return
         k = self.store.get_key()
