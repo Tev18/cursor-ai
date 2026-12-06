@@ -38,3 +38,10 @@ automatically, and the app has no place to enter one. **Remove key** stops all d
 
 - The key is stored in your D1 database and is only sent to approved, unblocked devices. The dashboard never shows it again (only the last 4 characters).
 - Anyone with the app can in principle extract the key from their own computer, so treat it as shared. In the Anthropic Console put a **spend limit** on this key, and rotate it (set a new one here) if you ever need to cut someone off.
+
+## Per-device keys and pictures
+
+Tick devices in the table (the box in the header selects all). In the **API key** or **Denied picture** panel choose
+*Selected devices* to give just those devices their own key or picture, or *Default* to set it for everyone without their own.
+**Use default key / Use default picture** takes the selected devices back to the default; **Back to red text** removes the
+default picture (the app then shows the red ACCESS DENIED text). Forgetting a device also removes its own key and picture.

@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [Unreleased]
+### Added (dashboard only: re-paste `server/worker.js`, no app update needed)
+- **Per-device API keys and denied pictures.** Every row has a checkbox, with **select all** in the header. In the **API key** and **Denied picture** panels pick *Default (everyone without their own)* or *Selected devices*. A device with its own key or picture uses it; otherwise it uses the default, and the default picture is the red ACCESS DENIED text until you upload one. **Use default key / Use default picture** (for selected devices) and **Back to red text** (for the default) always take you back. Rows show small "own key" / "own picture" tags. One upload shared by many devices is stored once.
+
 ## [1.3.0] - 2026-12-06
 ### Added
 - **Your own picture or GIF on the denied screen.** In the dashboard press **Denied picture**, choose a PNG, JPG, GIF or WebP (up to 1.2 MB) and every blocked or not-yet-approved device shows it full screen instead of the red ACCESS DENIED text. A GIF plays. **Back to red text** removes it. Devices pick it up within about a minute. Works on Mac, Windows and iPad. Re-paste `server/worker.js` into Cloudflare to get it.

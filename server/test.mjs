@@ -129,7 +129,7 @@ j = await (await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1
   let up = await handle(post("/api/deny", { data: b64(GIF) }, A), env, T0 + 5); assert.equal(up.status, 200);
   assert.equal((await up.json()).deny.type, "gif");
   rr = await (await ping({ id: "d00000000001", name: "Deny-Mac" }, T0)).json();
-  assert.deepEqual(rr.deny, { v: String(T0 + 5), type: "gif" });                                                       // pending device is told
+  assert.equal(rr.deny.type, "gif"); assert.match(rr.deny.v, /^[0-9a-z]+$/);                                           // pending device is told
   const pic = await handle(new Request("https://x/deny?v=" + rr.deny.v), env, T0);
   assert.equal(pic.status, 200); assert.equal(pic.headers.get("content-type"), "image/gif");
   assert.deepEqual([...new Uint8Array(await pic.arrayBuffer())], GIF);
@@ -142,6 +142,56 @@ j = await (await handle(get("/api/devices", "owner-secret-key-123"), env, T0 + 1
   assert.equal((await handle(new Request("https://x/deny"), env, T0)).status, 404);
   assert.equal((await (await handle(get("/api/devices", A), env, T0)).json()).deny, null);
   await handle(post("/api/forget", { id: "d00000000001" }, A), env, T0);
+}
+// Per-device keys and pictures, "selected devices", and falling back to the default
+{
+  const A = "owner-secret-key-123", K0 = "sk-ant-api03-DEFAULTKEYDEFAULTKEY0000", K1 = "sk-ant-api03-ONLYFORDEVICEONE111111", K2 = "sk-ant-api03-ONLYFORDEVICETWO222222";
+  const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+  const PNG = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3], GIF = [...Buffer.from("GIF89a"), 9, 9, 9];
+  const D1 = "e00000000001", D2 = "e00000000002", D3 = "e00000000003";
+  const api = async (path, body) => handle(post(path, body, A), env, T0 + 50);
+  const list = async () => (await (await handle(get("/api/devices", A), env, T0 + 50)).json());
+  const pg = async (id, blocked) => { await ping({ id, name: "Dev-" + id.slice(-1) }, T0 + 50); await api("/api/block", { id, blocked }); return (await (await ping({ id, name: "Dev-" + id.slice(-1) }, T0 + 50)).json()); };
+  for (const id of [D1, D2, D3]) await pg(id, false);
+
+  // keys: default, then one device's own, then several devices at once, then fall back
+  assert.equal((await api("/api/key", { key: K0 })).status, 200);
+  assert.equal((await api("/api/key", { key: K1, ids: [D1] })).status, 200);
+  const key = async (id) => (await (await ping({ id, name: "x" }, T0 + 50)).json()).key;
+  assert.equal(await key(D1), K1); assert.equal(await key(D2), K0); assert.equal(await key(D3), K0);
+  let l = await list(); const dev = (id) => l.devices.find((d) => d.id === id);
+  assert.equal(dev(D1).own_key, "1111"); assert.equal(dev(D2).own_key, null); assert.ok(!JSON.stringify(l).includes(K1)); assert.deepEqual(l.key, { set: true, last4: K0.slice(-4) });
+  assert.equal((await api("/api/key", { key: K2, ids: [D2, D3] })).status, 200);                                 // "select all"
+  assert.equal(await key(D2), K2); assert.equal(await key(D3), K2); assert.equal(await key(D1), K1);
+  assert.equal((await api("/api/key", { key: "", ids: [D1, D2, D3] })).status, 200);                             // all back to the default
+  assert.equal(await key(D1), K0); assert.equal(await key(D3), K0); l = await list(); assert.equal(dev(D1).own_key, null);
+  assert.equal((await api("/api/key", { key: K1, ids: ["nope"] })).status, 400);                                 // bad ids
+  assert.equal((await api("/api/key", { key: K1, ids: [] })).status, 400);                                       // empty selection is not "everyone"
+  await api("/api/key", { key: "" });                                                                            // no default key now
+  assert.equal(await key(D1), "");
+
+  // pictures: red text by default; a default picture; own picture for one device; one upload shared by several; fall back
+  await pg(D1, true); await pg(D2, true); await pg(D3, true);
+  const deny = async (id) => (await (await ping({ id, name: "x" }, T0 + 50)).json()).deny;
+  assert.equal(await deny(D1), undefined);                                                                       // default = red text
+  assert.equal((await api("/api/deny", { data: b64(PNG) })).status, 200);                                        // default picture
+  assert.equal((await deny(D1)).type, "png");
+  assert.equal((await api("/api/deny", { data: b64(GIF), ids: [D2, D3] })).status, 200);                         // own picture for two
+  assert.equal((await deny(D1)).type, "png"); assert.equal((await deny(D2)).type, "gif"); assert.equal((await deny(D3)).v, (await deny(D2)).v);
+  const gv = (await deny(D2)).v, imgs = async () => (await env.DB.prepare("SELECT key FROM settings WHERE key LIKE 'img:%'").all()).results.length;
+  assert.equal(await imgs(), 2);                                                                                 // shared, not copied
+  assert.equal((await handle(new Request("https://x/deny?v=" + gv), env, T0)).headers.get("content-type"), "image/gif");
+  l = await list(); assert.equal(dev(D2).own_deny.type, "gif"); assert.equal(dev(D1).own_deny, null); assert.equal(l.deny.type, "png");
+  assert.equal((await api("/api/deny", { data: "", ids: [D2, D3] })).status, 200);                               // fall back to the default
+  assert.equal((await deny(D2)).type, "png"); assert.equal(await imgs(), 1);                                     // unused file cleaned up
+  assert.equal((await handle(new Request("https://x/deny?v=" + gv), env, T0)).status, 404);
+  assert.equal((await api("/api/deny", { data: b64(GIF), ids: [D1] })).status, 200);
+  await api("/api/forget", { id: D1 });                                                                          // forgetting removes own settings
+  assert.equal(await imgs(), 1);
+  assert.equal((await api("/api/deny", { data: "" })).status, 200);                                              // back to the red text for everyone
+  assert.equal(await deny(D2), undefined); assert.equal(await imgs(), 0);
+  assert.equal((await api("/api/deny", { data: b64(GIF), ids: ["zz"] })).status, 400);
+  for (const id of [D2, D3]) await api("/api/forget", { id });
 }
 // weak/missing admin key is refused even if it "matches"
 assert.equal((await handle(get("/api/devices", "short"), { ...env, ADMIN_KEY: "short" }, T0)).status, 401);

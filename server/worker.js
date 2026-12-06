@@ -62,19 +62,47 @@ function sniff(b) {           // -> [mime, extension] from the first bytes, or n
   if (h(0x52, 0x49, 0x46, 0x46) && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return ["image/webp", "webp"];
   return null;
 }
-async function denyInfo(env) {
-  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_meta'").first();
-  try { const m = JSON.parse((r && r.value) || ""); return m && m.v ? m : null; } catch { return null; }
+const ID_RE = /^[0-9a-f]{12}$/;
+async function getSetting(env, k) { const r = await env.DB.prepare("SELECT value FROM settings WHERE key = ?1").bind(k).first(); return r ? r.value : null; }
+async function putSetting(env, k, v) {
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2").bind(k, v).run();
+}
+async function delSetting(env, k) { await env.DB.prepare("DELETE FROM settings WHERE key = ?1").bind(k).run(); }
+function parseMeta(v) { try { const m = JSON.parse(v || ""); return m && m.v ? m : null; } catch { return null; } }
+
+// Which devices an upload or key applies to: null = the default (everyone without their own); a list = just those devices.
+function parseIds(b) {
+  if (b.ids === undefined || b.ids === null) return null;
+  const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))] : [];
+  if (!ids.length || ids.length > 1000 || !ids.every((id) => ID_RE.test(id))) throw new Error("bad ids");
+  return ids;
+}
+
+// Denied picture: a device's own picture, else the default, else none (the app shows the red ACCESS DENIED text).
+// The files live once each under img:<version>, so selecting many devices does not copy them.
+async function denyInfo(env, id) {
+  if (id) { const own = parseMeta(await getSetting(env, "deny_meta:" + id)); if (own) return own; }
+  return parseMeta(await getSetting(env, "deny_meta"));
+}
+async function migrateLegacy(env) {   // v1.3.0 kept one picture under deny_img
+  const old = await getSetting(env, "deny_img"), m = parseMeta(await getSetting(env, "deny_meta"));
+  if (old !== null) { if (m && (await getSetting(env, "img:" + m.v)) === null) await putSetting(env, "img:" + m.v, old); await delSetting(env, "deny_img"); }
+}
+async function gcMedia(env) {   // drop pictures that nothing points at any more
+  const { results: metas } = await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_meta' OR key LIKE 'deny_meta:%'").all();
+  const used = new Set(metas.map((r) => (parseMeta(r.value) || {}).v));
+  const { results: imgs } = await env.DB.prepare("SELECT key FROM settings WHERE key LIKE 'img:%'").all();
+  for (const r of imgs) if (!used.has(r.key.slice(4))) await delSetting(env, r.key);
 }
 
 const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
-async function getKey(env) {
-  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'api_key'").first();
-  return (r && r.value) || "";
+// API key: a device's own, else the default.
+async function getKey(env, id) {
+  return (id && (await getSetting(env, "api_key:" + id))) || (await getSetting(env, "api_key")) || "";
 }
 
 async function keyInfo(env) {
-  const k = await getKey(env);
+  const k = (await getSetting(env, "api_key")) || "";
   return { set: !!k, last4: k ? k.slice(-4) : "" };
 }
 
@@ -103,13 +131,15 @@ async function handle(request, env, now = Date.now()) {
   }
   await ensureSchema(env);
 
-  if (request.method === "GET" && path === "/deny") {   // public: the denied picture (the version in the URL makes it cacheable forever)
-    await ensureSchema(env);
-    const dm = await denyInfo(env);
-    const row = dm && await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_img'").first();
-    if (!row) return new Response("none", { status: 404, headers: { "cache-control": "no-store" } });
-    const bin = Uint8Array.from(atob(row.value), (c) => c.charCodeAt(0));
-    return new Response(bin, { headers: { "content-type": dm.mime, "cache-control": "public, max-age=31536000, immutable",
+  if (request.method === "GET" && path === "/deny") {   // public: a denied picture (the version in the URL makes it cacheable forever)
+    await migrateLegacy(env);
+    const v = String(url.searchParams.get("v") || "");
+    const data = /^[0-9a-z]{1,24}$/.test(v) ? await getSetting(env, "img:" + v) : null;
+    const metas = data !== null && (await env.DB.prepare("SELECT value FROM settings WHERE key = 'deny_meta' OR key LIKE 'deny_meta:%'").all()).results;
+    const meta = metas && metas.map((r) => parseMeta(r.value)).find((m) => m && m.v === v);
+    if (!meta) return new Response("none", { status: 404, headers: { "cache-control": "no-store" } });
+    const bin = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    return new Response(bin, { headers: { "content-type": meta.mime, "cache-control": "public, max-age=31536000, immutable",
       "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
   }
   if (request.method === "POST" && path === "/ping") {
@@ -131,8 +161,8 @@ async function handle(request, env, now = Date.now()) {
     const row = await env.DB.prepare("SELECT blocked, pending, block_message FROM devices WHERE id = ?1").bind(id).first();
     const reply = { allowed: !(row && row.blocked), message: (row && row.block_message) || "" };
     if (row && row.pending) reply.pending = true;     // waiting for the owner's approval (whitelist mode)
-    if (reply.allowed) reply.key = await getKey(env);   // only approved, unblocked devices ever receive the key
-    else { const dm = await denyInfo(env); if (dm) reply.deny = { v: dm.v, type: dm.type }; }   // picture to show instead of the red text
+    if (reply.allowed) reply.key = await getKey(env, id);   // only approved, unblocked devices ever receive a key (their own, else the default)
+    else { const dm = await denyInfo(env, id); if (dm) reply.deny = { v: dm.v, type: dm.type }; }   // picture to show instead of the red text
     return json(reply);
   }
 
@@ -141,37 +171,49 @@ async function handle(request, env, now = Date.now()) {
     if (request.method === "GET" && path === "/api/devices") {
       await env.DB.prepare(BUILD_MACHINE_SQL).run();
       const { results } = await env.DB.prepare("SELECT * FROM devices ORDER BY last_seen DESC LIMIT 1000").all();
+      const own = { key: new Map(), deny: new Map() };
+      for (const r of (await env.DB.prepare("SELECT key, value FROM settings WHERE key LIKE 'api_key:%'").all()).results) own.key.set(r.key.slice(8), r.value.slice(-4));
+      for (const r of (await env.DB.prepare("SELECT key, value FROM settings WHERE key LIKE 'deny_meta:%'").all()).results) {
+        const m = parseMeta(r.value); if (m) own.deny.set(r.key.slice(10), { v: m.v, type: m.type });
+      }
       const devices = results.map((d) => ({ ...d, blocked: !!d.blocked, pending: !!d.pending,
+        own_key: own.key.has(d.id) ? own.key.get(d.id) : null, own_deny: own.deny.get(d.id) || null,
         online: now - d.last_seen < ONLINE_MS, using: d.last_capture > 0 && now - d.last_capture < USING_MS }));
       return json({ now, devices, online: devices.filter((d) => d.online).length, total: devices.length,
-        waiting: devices.filter((d) => d.pending).length, whitelist: await whitelistOn(env), key: await keyInfo(env), deny: await denyInfo(env) });
+        waiting: devices.filter((d) => d.pending).length, whitelist: await whitelistOn(env), key: await keyInfo(env), deny: await denyInfo(env, "") });
     }
     if (request.method === "POST" && path === "/api/deny") {
-      let b;
-      try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
-      const data = String(b && b.data || "");
-      if (!data) {
-        await env.DB.prepare("DELETE FROM settings WHERE key IN ('deny_img', 'deny_meta')").run();
-        return json({ ok: true, deny: null });
+      let b, ids;
+      try { b = await request.json(); ids = parseIds(b); } catch { return json({ error: "bad request" }, 400); }
+      await migrateLegacy(env);
+      const data = String(b.data || "");
+      const names = ids ? ids.map((id) => "deny_meta:" + id) : ["deny_meta"];
+      if (!data) {   // back to the default (for chosen devices) or to the red text (for the default)
+        for (const n of names) await delSetting(env, n);
+        await gcMedia(env);
+        return json({ ok: true });
       }
       let bytes;
       try { bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0)); } catch { return json({ error: "That file could not be read." }, 400); }
       if (bytes.length > DENY_MAX) return json({ error: "Too big. The limit is 1.2 MB: shrink the picture or GIF first." }, 400);
       const kind = sniff(bytes);
       if (!kind) return json({ error: "Use a PNG, JPG, GIF or WebP picture." }, 400);
-      const meta = { v: String(now), type: kind[1], mime: kind[0], bytes: bytes.length };
-      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('deny_img', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1").bind(data).run();
-      await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('deny_meta', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1").bind(JSON.stringify(meta)).run();
+      const v = Math.floor(now).toString(36) + Math.floor(Math.random() * 46656).toString(36).padStart(3, "0");
+      const meta = { v, type: kind[1], mime: kind[0], bytes: bytes.length };
+      await putSetting(env, "img:" + v, data);
+      for (const n of names) await putSetting(env, n, JSON.stringify(meta));
+      await gcMedia(env);
       return json({ ok: true, deny: meta });
     }
     if (request.method === "POST" && path === "/api/key") {
-      let b;
-      try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
-      const k = String(b && b.key || "").trim();
-      if (!k) await env.DB.prepare("DELETE FROM settings WHERE key = 'api_key'").run();
+      let b, ids;
+      try { b = await request.json(); ids = parseIds(b); } catch { return json({ error: "bad request" }, 400); }
+      const k = String(b.key || "").trim();
+      const names = ids ? ids.map((id) => "api_key:" + id) : ["api_key"];
+      if (!k) for (const n of names) await delSetting(env, n);
       else {
         if (!KEY_RE.test(k)) return json({ error: "That does not look like a Claude API key (it starts with sk-ant-)." }, 400);
-        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('api_key', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1").bind(k).run();
+        for (const n of names) await putSetting(env, n, k);
       }
       return json({ ok: true, key: await keyInfo(env) });
     }
@@ -187,7 +229,11 @@ async function handle(request, env, now = Date.now()) {
       try { b = await request.json(); } catch { return json({ error: "bad json" }, 400); }
       const id = String(b && b.id || "");
       if (!/^[0-9a-f]{12}$/.test(id)) return json({ error: "bad id" }, 400);
-      if (path === "/api/forget") await env.DB.prepare("DELETE FROM devices WHERE id = ?1").bind(id).run();
+      if (path === "/api/forget") {
+        await env.DB.prepare("DELETE FROM devices WHERE id = ?1").bind(id).run();
+        await env.DB.prepare("DELETE FROM settings WHERE key IN (?1, ?2)").bind("api_key:" + id, "deny_meta:" + id).run();
+        await gcMedia(env);
+      }
       else if (path === "/api/nickname") await env.DB.prepare("UPDATE devices SET nickname = ?2 WHERE id = ?1").bind(id, clip(b.nickname, 40)).run();
       else await env.DB.prepare("UPDATE devices SET blocked = ?2, pending = 0, block_message = ?3 WHERE id = ?1")
         .bind(id, b.blocked ? 1 : 0, b.blocked ? clip(b.message, 200) : "").run();
@@ -208,7 +254,7 @@ h1{margin:0 0 4px;font-size:24px}.sub{color:var(--mut);margin-bottom:16px}
 .bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
 .pill{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 14px}
 button{background:var(--card);color:var(--gold);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
-button.bad{color:var(--bad)}input{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;width:100%;max-width:360px}
+button.bad{color:var(--bad)}input[type=checkbox]{width:18px;height:18px;max-width:none;padding:0;margin:0;accent-color:var(--gold);vertical-align:middle}input[type=file]{width:auto;max-width:none}select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px;font:inherit}.own{display:inline-block;margin:3px 6px 0 0;padding:1px 8px;border:1px solid var(--gold);border-radius:999px;color:var(--gold);font-size:11px}input{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;width:100%;max-width:360px}
 .wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}table{border-collapse:collapse;width:100%;min-width:760px;background:var(--card)}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
 tr:last-child td{border-bottom:0}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;background:#6b6a65}
@@ -217,14 +263,23 @@ tr:last-child td{border-bottom:0}.dot{display:inline-block;width:10px;height:10p
 <div id="login"><h1>Cursor AI devices</h1><p class="sub">Owner only. Enter your admin key.</p>
 <input id="key" type="password" autocomplete="off" placeholder="Admin key"> <p><button id="go">Open dashboard</button></p><div class="err" id="err"></div></div>
 <div id="app" hidden><h1>Cursor AI devices</h1><div class="sub">Everyone who has ever used the app. Updates every 10 seconds.</div>
-<div class="bar"><span class="pill" id="s_online"></span><span class="pill" id="s_total"></span><span class="pill" id="s_wait" hidden></span><button id="wl"></button><button id="kb"></button><button id="db"></button><button id="out">Lock</button></div>
-<div id="dp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Shown full screen instead of the red ACCESS DENIED text on blocked or not-yet-approved devices. PNG, JPG, GIF or WebP, up to 1.2 MB. A GIF plays.</div>
-<div id="dprev" style="margin-bottom:8px"></div><input id="dfile" type="file" accept="image/png,image/jpeg,image/gif,image/webp"> <button id="ddel" class="bad">Back to red text</button> <span class="err" id="derr"></span></div>
-<div id="kp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Claude API key used by every approved device. People using the app no longer enter their own. It is sent only to approved devices; it is never shown here again after saving.</div>
-<input id="kin" type="password" autocomplete="off" placeholder="sk-ant-..."> <button id="ksave">Save key</button> <button id="kdel" class="bad">Remove key</button> <span class="err" id="kerr"></span></div>
-<div class="wrap"><table><thead><tr><th>Status</th><th>Name</th><th>Device</th><th>System</th><th>Version</th><th>Last seen</th><th>Captures</th><th>First seen</th><th></th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<div class="bar"><span class="pill" id="s_online"></span><span class="pill" id="s_total"></span><span class="pill" id="s_wait" hidden></span><span class="pill" id="s_sel" hidden style="border-color:#d4af37"></span><button id="wl"></button><button id="kb"></button><button id="db"></button><button id="out">Lock</button></div>
+<div id="dp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Shown full screen instead of the red ACCESS DENIED text on blocked or not-yet-approved devices. PNG, JPG, GIF or WebP, up to 1.2 MB. A GIF plays. A device with no picture of its own uses the default; the default is the red text until you upload one.</div>
+<div style="margin-bottom:8px">Apply to: <select id="dscope"></select></div>
+<div id="dprev" style="margin-bottom:8px"></div><input id="dfile" type="file" accept="image/png,image/jpeg,image/gif,image/webp"> <button id="ddel" class="bad"></button> <span class="err" id="derr"></span></div>
+<div id="kp" class="pill" hidden style="border-radius:12px;margin-bottom:16px"><div class="mut" style="margin-bottom:8px">Claude API key. Approved devices receive it automatically and the app has no place to enter one. A device with no key of its own uses the default. Keys are never shown again after saving.</div>
+<div style="margin-bottom:8px">Apply to: <select id="kscope"></select></div>
+<input id="kin" type="password" autocomplete="off" placeholder="sk-ant-..."> <button id="ksave">Save key</button> <button id="kdel" class="bad"></button> <span class="err" id="kerr"></span></div>
+<div class="wrap"><table><thead><tr><th><input type="checkbox" id="selall" title="Select all"></th><th>Status</th><th>Name</th><th>Device</th><th>System</th><th>Version</th><th>Last seen</th><th>Captures</th><th>First seen</th><th></th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <script>
-var KEY=sessionStorage.getItem("k")||"",WL=true,KS={},DS=null;
+var KEY=sessionStorage.getItem("k")||"",WL=true,KS={},DS=null,SEL={},IDS=[];
+function selIds(){return IDS.filter(function(i){return SEL[i]})}
+function scopeUI(){var n=selIds().length;["kscope","dscope"].forEach(function(id){var el=$(id),cur=el.value||"all";el.textContent="";
+var a=document.createElement("option");a.value="all";a.textContent="Default (everyone without their own)";el.appendChild(a);
+var b=document.createElement("option");b.value="sel";b.textContent="Selected devices ("+n+")";b.disabled=!n;el.appendChild(b);el.value=(cur==="sel"&&n)?"sel":"all"});
+$("kdel").textContent=$("kscope").value==="sel"?"Use default key":"Remove default key";$("ddel").textContent=$("dscope").value==="sel"?"Use default picture":"Back to red text";
+$("s_sel").hidden=!n;$("s_sel").textContent=n+" selected";$("selall").checked=IDS.length>0&&n===IDS.length}
+function scopeIds(id){return $(id).value==="sel"?selIds():undefined}
 function $(i){return document.getElementById(i)}
 function ago(ms,now){if(!ms)return "never";var s=Math.max(0,Math.round((now-ms)/1000));if(s<60)return s+"s ago";if(s<3600)return Math.round(s/60)+" min ago";if(s<86400)return Math.round(s/3600)+" h ago";return Math.round(s/86400)+" d ago"}
 function td(tr,text,cls){var c=document.createElement("td");c.textContent=text;if(cls)c.className=cls;tr.appendChild(c);return c}
@@ -233,29 +288,35 @@ function show(d){$("login").hidden=true;$("app").hidden=false;$("s_online").text
 DS=d.deny||null;$("db").textContent=DS?"Denied picture: "+DS.type.toUpperCase():"Denied picture: red text";$("dprev").innerHTML=DS?'<img src="/deny?v='+encodeURIComponent(DS.v)+'" style="max-width:240px;max-height:160px;border-radius:8px;background:#000">':"";
 KS=d.key||{};$("kb").textContent=KS.set?"API key: set (…"+KS.last4+")":"API key: not set";$("kb").style.color=KS.set?"":"#ff6b6b";
 $("s_wait").hidden=!d.waiting;$("s_wait").textContent=d.waiting+" waiting for approval";$("s_wait").style.borderColor="#d4af37";
+IDS=d.devices.map(function(x){return x.id});Object.keys(SEL).forEach(function(k){if(IDS.indexOf(k)<0)delete SEL[k]});
 var body=$("rows");body.textContent="";
-d.devices.forEach(function(x){var tr=document.createElement("tr");var c=document.createElement("td");var dot=document.createElement("span");dot.className="dot"+(x.pending?" pend":x.blocked?" off":(x.online?" on":""));c.appendChild(dot);
+d.devices.forEach(function(x){var tr=document.createElement("tr");var cb=document.createElement("td");var ck=document.createElement("input");ck.type="checkbox";ck.checked=!!SEL[x.id];ck.onchange=function(){SEL[x.id]=ck.checked;scopeUI()};cb.appendChild(ck);tr.appendChild(cb);var c=document.createElement("td");var dot=document.createElement("span");dot.className="dot"+(x.pending?" pend":x.blocked?" off":(x.online?" on":""));c.appendChild(dot);
 c.appendChild(document.createTextNode(x.pending?"Pending approval":x.blocked?"Blocked":(x.using?"Using now":(x.online?"Online":"Offline"))));tr.appendChild(c);
 var nc=td(tr,x.nickname||x.display_name||"(no name)");if(x.nickname&&x.display_name&&x.display_name!==x.nickname){var sm=document.createElement("div");sm.className="mut";sm.style.fontSize="12px";sm.textContent="says: "+x.display_name;nc.appendChild(sm)}
+if(x.own_key!==null||x.own_deny){var bd=document.createElement("div");if(x.own_key!==null){var k1=document.createElement("span");k1.className="own";k1.textContent="own key …"+x.own_key;bd.appendChild(k1)}
+if(x.own_deny){var k2=document.createElement("span");k2.className="own";k2.textContent="own picture "+x.own_deny.type.toUpperCase();bd.appendChild(k2)}nc.appendChild(bd)}
 td(tr,x.name+"  ·  "+x.id,"mut");td(tr,x.platform,"mut");td(tr,x.version,"mut");td(tr,ago(x.last_seen,d.now),x.online?"":"mut");td(tr,String(x.captures),"mut");td(tr,ago(x.first_seen,d.now),"mut");
 var a=document.createElement("td");var b=document.createElement("button");b.textContent=x.pending?"Approve":x.blocked?"Allow":"Block";if(!x.blocked)b.className="bad";
 b.onclick=function(){api("/api/block",{id:x.id,blocked:!x.blocked}).then(load).catch(fail)};a.appendChild(b);
 var n=document.createElement("button");n.textContent="Nickname";n.style.marginLeft="8px";n.onclick=function(){var v=prompt("Nickname for "+(x.display_name||x.name)+" (leave empty to remove):",x.nickname||"");if(v!==null)api("/api/nickname",{id:x.id,nickname:v}).then(load).catch(fail)};a.appendChild(n);
-var f=document.createElement("button");f.textContent="Forget";f.style.marginLeft="8px";f.onclick=function(){if(confirm("Delete "+(x.nickname||x.display_name||x.name)+" from the list?"))api("/api/forget",{id:x.id}).then(load).catch(fail)};a.appendChild(f);tr.appendChild(a);body.appendChild(tr)})}
+var f=document.createElement("button");f.textContent="Forget";f.style.marginLeft="8px";f.onclick=function(){if(confirm("Delete "+(x.nickname||x.display_name||x.name)+" from the list?"))api("/api/forget",{id:x.id}).then(load).catch(fail)};a.appendChild(f);tr.appendChild(a);body.appendChild(tr)});scopeUI()}
 function fail(e){sessionStorage.removeItem("k");KEY="";$("app").hidden=true;$("login").hidden=false;$("err").textContent=e.message}
 function load(){if(!KEY)return;api("/api/devices").then(show).catch(fail)}
 $("go").onclick=function(){KEY=$("key").value.trim();sessionStorage.setItem("k",KEY);$("err").textContent="";load()};
 $("key").onkeydown=function(e){if(e.key==="Enter")$("go").click()};
 $("wl").onclick=function(){if(WL&&!confirm("Allow every NEW device automatically from now on? (Devices already waiting stay blocked until you approve them.)"))return;api("/api/whitelist",{on:!WL}).then(load).catch(fail)};
-$("db").onclick=function(){$("dp").hidden=!$("dp").hidden;$("derr").textContent=""};
-function saveDeny(v){api("/api/deny",{data:v}).then(function(){$("dfile").value="";load()}).catch(function(e){$("derr").textContent=e.message})}
+$("selall").onchange=function(){var on=this.checked;IDS.forEach(function(i){SEL[i]=on});load()};
+$("kscope").onchange=$("dscope").onchange=scopeUI;
+function openPanel(p,scope){var el=$(p);el.hidden=!el.hidden;if(!el.hidden&&selIds().length)$(scope).value="sel";scopeUI()}
+$("db").onclick=function(){$("derr").textContent="";openPanel("dp","dscope")};
+function saveDeny(v){api("/api/deny",{data:v,ids:scopeIds("dscope")}).then(function(){$("dfile").value="";load()}).catch(function(e){$("derr").textContent=e.message})}
 $("dfile").onchange=function(){var f=this.files[0];if(!f)return;if(f.size>1200000){$("derr").textContent="Too big. The limit is 1.2 MB.";this.value="";return}
 var r=new FileReader();r.onload=function(){saveDeny(String(r.result).split(",")[1]||"")};r.onerror=function(){$("derr").textContent="Could not read that file."};r.readAsDataURL(f)};
 $("ddel").onclick=function(){saveDeny("")};
-$("kb").onclick=function(){$("kp").hidden=!$("kp").hidden;$("kerr").textContent=""};
-function saveKey(v){api("/api/key",{key:v}).then(function(){$("kin").value="";$("kp").hidden=true;load()}).catch(function(e){$("kerr").textContent=e.message})}
+$("kb").onclick=function(){$("kerr").textContent="";openPanel("kp","kscope")};
+function saveKey(v){api("/api/key",{key:v,ids:scopeIds("kscope")}).then(function(){$("kin").value="";$("kp").hidden=true;load()}).catch(function(e){$("kerr").textContent=e.message})}
 $("ksave").onclick=function(){var v=$("kin").value.trim();if(!v){$("kerr").textContent="Paste a key first.";return}saveKey(v)};
-$("kdel").onclick=function(){if(confirm("Remove the API key? Devices will stop working until you set a new one."))saveKey("")};
+$("kdel").onclick=function(){if($("kscope").value==="sel"||confirm("Remove the default API key? Devices without a key of their own will stop working until you set a new one."))saveKey("")};
 $("out").onclick=function(){fail(new Error("Locked"))};
 setInterval(load,10000);load();
 </script></body></html>`;
