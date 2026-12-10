@@ -1,5 +1,6 @@
 """Small borderless always-on-top answer window: drag to move, corner grip to resize,
 Aa flips white/black text, x closes."""
+import ctypes
 import sys
 import tkinter as tk
 
@@ -130,6 +131,17 @@ class AnswerWindow:
         self.win.attributes("-topmost", self.always_on_top)
         self.set_opacity(self.opacity)   # some window systems drop alpha set while hidden
         self.win.update_idletasks()
+        self._no_activate()
+
+    def _no_activate(self):
+        """Windows: showing the popup must not take the keyboard from the app you are using (WS_EX_NOACTIVATE)."""
+        try:
+            u = ctypes.windll.user32
+            hwnd = u.GetParent(self.win.winfo_id()) or self.win.winfo_id()
+            style = u.GetWindowLongW(hwnd, -20)
+            u.SetWindowLongW(hwnd, -20, style | 0x08000000)
+        except Exception:
+            pass
 
     def hide(self):
         self.win.withdraw()

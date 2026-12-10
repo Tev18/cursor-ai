@@ -18,6 +18,7 @@ import answer_window
 import capture
 import claude_client
 import denied
+import focus
 import hotkeys
 import presets
 import selector
@@ -906,6 +907,7 @@ class App:
             self.show_main()
             return
         self.busy = True
+        self._prev_focus = focus.remember()   # whatever you were using: it gets the keyboard back afterwards
         self.answer.hide()
         self.hide_main()  # only the answer popup should be visible from here on
         self.root.after(450, self._begin_selection)  # let the minimise animation finish
@@ -927,6 +929,15 @@ class App:
             self.answer.show(str(e))
             self._set_status(str(e), "error")
 
+    def _give_focus_back(self):
+        """The answer popup must never take the keyboard: hand it straight back to the app you were in (a few times,
+        because the system may move focus a moment after the popup is drawn)."""
+        prev = getattr(self, "_prev_focus", None)
+        if prev is None:
+            return
+        for ms in (0, 60, 250, 700):
+            self.root.after(ms, lambda: focus.restore(prev))
+
     def _selected(self, shot, box):
         self.hk.remove_escape()
         self._sel = None
@@ -934,12 +945,14 @@ class App:
         if box is None:
             self.busy = False   # cancelled: show nothing at all (no popup, no settings window)
             self._set_status("Capture cancelled.")
+            self._give_focus_back()
             return
         k = self.store.get_key()
         cfg = self.store.load()
         self.access.note_capture()
         self.report_now()
         self.answer.show("Thinking…")
+        self._give_focus_back()
 
         def job():
             png = capture.crop_and_downscale(shot, box)
@@ -982,9 +995,11 @@ class App:
                 self._set_status("Capture cancelled.")
             else:
                 self.answer.show(val)
+                self._give_focus_back()
         elif kind == "capture_err":
             self.busy = False
             self.answer.show(val)
+            self._give_focus_back()
             self._set_status(val, "error")
         elif kind in ("access_ok", "access_err"):
             self._apply_remote_key(val if kind == "access_ok" else None)

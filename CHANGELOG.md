@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [1.3.2] - 2026-12-10
+### Fixed
+- **The answer popup no longer takes the keyboard.** When you take a screenshot the app now remembers which app or window you were using and hands focus straight back to it (after the selection, after "Thinking…" and after the answer). On Windows the popup is also created as a non-activating window. You can keep typing where you were while the answer appears.
+
 ## [1.3.1] - 2026-12-10
 ### Fixed
 - **Mac: the settings window no longer jumps to the front when an answer appears.** Taking a screenshot (region or full screen) now only shows the answer popup. macOS used to send a "reopen" when the popup appeared, which brought the Cursor AI window up and switched you away from what you were doing. It is ignored while a capture is running and for a few seconds after the answer shows; a Dock click later still opens settings.
