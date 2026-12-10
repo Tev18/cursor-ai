@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [1.3.3] - 2026-12-10
+### Removed
+- The Mac "ignore the reopen message while a capture runs and for 5 seconds after the answer" change from 1.3.1 is taken out again. The popup keeps handing focus back to your app (1.3.2).
+
 ## [1.3.2] - 2026-12-10
 ### Fixed
 - **The answer popup no longer takes the keyboard.** When you take a screenshot the app now remembers which app or window you were using and hands focus straight back to it (after the selection, after "Thinking…" and after the answer). On Windows the popup is also created as a non-activating window. You can keep typing where you were while the answer appears.
