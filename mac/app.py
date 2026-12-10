@@ -589,7 +589,9 @@ class App:
 
     # ---------- window state ----------
     def _on_reopen(self):
-        if time.time() >= self._quiet_until:   # a selection just ended: stay hidden, pop nothing
+        # macOS pokes us with a 'reopen' whenever the answer popup appears and no window is open. While a capture is
+        # in flight (busy) and for a few seconds after the answer shows, stay hidden: no settings window, no app switch.
+        if not self.busy and time.time() >= self._quiet_until:
             self.show_main()
 
     def show_main(self):
@@ -1023,12 +1025,14 @@ class App:
             self.answer.show("Thinking…")
         elif kind == "capture_ok":
             self.busy = False
+            self._quiet_until = time.time() + 5.0
             if val is None:
                 self._set_status("Capture cancelled.")
             else:
                 self.answer.show(val)
         elif kind == "capture_err":
             self.busy = False
+            self._quiet_until = time.time() + 5.0
             self.answer.show(val)
             self._set_status(val, "error")
         elif kind in ("access_ok", "access_err"):

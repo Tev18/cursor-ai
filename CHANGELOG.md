@@ -3,6 +3,10 @@
 All notable changes to Cursor AI. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/). Each `## [x.y.z]` section becomes the release notes on GitHub.
 
+## [1.3.1] - 2026-12-10
+### Fixed
+- **Mac: the settings window no longer jumps to the front when an answer appears.** Taking a screenshot (region or full screen) now only shows the answer popup. macOS used to send a "reopen" when the popup appeared, which brought the Cursor AI window up and switched you away from what you were doing. It is ignored while a capture is running and for a few seconds after the answer shows; a Dock click later still opens settings.
+
 ## [Unreleased]
 ### Added (dashboard only: re-paste `server/worker.js`, no app update needed)
 - **Per-device API keys and denied pictures.** Every row has a checkbox, with **select all** in the header. In the **API key** and **Denied picture** panels pick *Default (everyone without their own)* or *Selected devices*. A device with its own key or picture uses it; otherwise it uses the default, and the default picture is the red ACCESS DENIED text until you upload one. **Use default key / Use default picture** (for selected devices) and **Back to red text** (for the default) always take you back. Rows show small "own key" / "own picture" tags. One upload shared by many devices is stored once.

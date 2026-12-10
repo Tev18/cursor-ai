@@ -416,6 +416,9 @@ class CancelQuietly(unittest.TestCase):
         self.assertFalse(a.busy); self.assertEqual(shown, [])                 # nothing popped up
         a._on_reopen(); self.assertEqual(shown, [])                            # macOS 'reopen' right after: ignored
         a._quiet_until = time.time() - 1; a._on_reopen(); self.assertEqual(shown, ["settings"])   # a real Dock click later still works
+        a.busy = True; a._quiet_until = 0; a._on_reopen(); self.assertEqual(shown, ["settings"])              # busy (answer on its way): nothing pops up
+        a._handle("capture_ok", "42"); a._on_reopen(); self.assertEqual(shown, ["settings", "answer:42"])                  # answer just shown: still nothing
+        a._quiet_until = time.time() - 1; a._on_reopen(); self.assertEqual(shown, ["settings", "answer:42", "settings"])  # later Dock click works
         a.hk.stop(); root.destroy()
     def test_global_esc_cancels_open_selector_and_is_released(self):
         import app
